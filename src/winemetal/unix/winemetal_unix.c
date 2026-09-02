@@ -563,7 +563,7 @@ _MTLCommandEncoder_endEncoding(void *obj) {
   return STATUS_SUCCESS;
 }
 
-#ifndef DXMT_NO_PRIVATE_API
+#ifndef DXMT_NO_LOGIC_OP
 
 typedef NS_ENUM(NSUInteger, MTLLogicOperation) {
   MTLLogicOperationClear,
@@ -629,7 +629,7 @@ _MTLDevice_newRenderPipelineState(void *obj) {
       descriptor.vertexBuffers[i].mutability = MTLMutabilityImmutable;
   }
 
-#ifndef DXMT_NO_PRIVATE_API
+#ifndef DXMT_NO_LOGIC_OP
   [descriptor setLogicOperationEnabled:info->logic_operation_enabled];
   [descriptor setLogicOperation:(MTLLogicOperation)info->logic_operation];
 #endif
@@ -695,7 +695,7 @@ _MTLDevice_newMeshRenderPipelineState(void *obj) {
       descriptor.objectBuffers[i].mutability = MTLMutabilityImmutable;
   }
 
-#ifndef DXMT_NO_PRIVATE_API
+#ifndef DXMT_NO_LOGIC_OP
   [descriptor setLogicOperationEnabled:info->logic_operation_enabled];
   [descriptor setLogicOperation:(MTLLogicOperation)info->logic_operation];
 #endif
@@ -2978,15 +2978,17 @@ _MTLDevice_newSharedTexture(void *obj) {
 }
 
 /* The bootstrap server is macOS-only: <bootstrap.h> is in no other SDK, and the
- * name namespace is unreachable from a sandboxed app anyway. */
-#if TARGET_OS_OSX
+ * name namespace is unreachable from a sandboxed app anyway.  Registering a
+ * name takes a private symbol, so native builds can only look names up (they
+ * share through directx-native and never register). */
+#if TARGET_OS_OSX && !defined(DXMT_NO_PRIVATE_SYMBOLS)
 /* Private API to register a mach port with the bootstrap server */
 extern kern_return_t bootstrap_register2(mach_port_t bp, name_t service_name, mach_port_t sp, int flags);
 #endif
 
 static NTSTATUS
 _WMTBootstrapRegister(void *obj) {
-#if !TARGET_OS_OSX
+#if !TARGET_OS_OSX || defined(DXMT_NO_PRIVATE_SYMBOLS)
   (void)obj;
   return STATUS_UNSUCCESSFUL;
 #else

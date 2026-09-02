@@ -228,7 +228,7 @@ _CacheWriter_set(void *obj) {
   return 0;
 }
 
-#ifndef DXMT_NO_PRIVATE_API
+#ifndef DXMT_NO_PRIVATE_SYMBOLS
 
 extern void MTLSetShaderCachePath(NSString* path);
 extern NSString* MTLGetShaderCachePath();
@@ -247,7 +247,7 @@ _WMTSetMetalShaderCachePath(void *obj) {
 #else
 
 int
-WMTSetMetalShaderCachePath(void *obj) {
+_WMTSetMetalShaderCachePath(void *obj) {
   struct unixcall_setmetalcachepath *params = obj;
   params->ret_success = 0;
   return 0;

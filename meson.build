@@ -231,6 +231,8 @@ else
   # single image that would be several definitions of one symbol, so the
   # modules drop theirs and dxmt-native defines the only one.
   add_project_arguments('-DDXMT_NATIVE=1', language : ['c', 'cpp'])
+  # App Store validation rejects any image that imports a private symbol
+  add_project_arguments('-DDXMT_NO_PRIVATE_SYMBOLS=1', language : ['c', 'cpp'])
 endif
 
 native_compiler_arch = cpu_family == 'aarch64' ? 'arm64' : 'x86_64'
