@@ -1242,3 +1242,12 @@ MTLDevice_newBufferMapped(obj_handle_t device, struct WMTBufferInfo *info) {
   UNIX_CALL(138, &params);
   return params.ret;
 }
+
+WINEMETAL_API void
+MTLSharedEvent_cancelWin32Events(obj_handle_t event, obj_handle_t after_event, uint64_t after_value) {
+  struct unixcall_mtlsharedevent_cancelevents params;
+  params.shared_event = event;
+  params.after_event = after_event;
+  params.after_value = after_value;
+  UNIX_CALL(139, &params);
+}

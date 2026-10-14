@@ -34,6 +34,7 @@ extern "C" {
 void *dxmt_event_create(int manual_reset, int initial_state);
 void dxmt_event_close(void *);
 int dxmt_event_wait(void *, uint64_t timeout_ns);
+int dxmt_event_dup_fd(void *);
 }
 
 static FILE *g_out = nullptr;
@@ -962,6 +963,65 @@ test_fence_event(Ctx &c) {
   dxmt_event_close(event);
 }
 
+static int
+count_open_fds() {
+  int n = 0;
+  for (int fd = 0, max = getdtablesize(); fd < max; fd++)
+    if (fcntl(fd, F_GETFD) != -1)
+      n++;
+  return n;
+}
+
+/* An embedder's waits on values a fence never reaches (each event polled
+ * through a dup_fd and closed when the wait is abandoned) hold their events
+ * only while the fence lives: releasing it gives their fds back.  A value the
+ * GPU work queued before the release reaches still sets its event. */
+static void
+test_fence_event_release(Ctx &c) {
+  const char *T = "fence_event_release";
+  Com<ID3D11Device5> dev5;
+  if (FAILED(c.device->QueryInterface(__uuidof(ID3D11Device5), (void **)&dev5))) {
+    emit("[INFO] %s: ID3D11Device5 unsupported, skipping", T);
+    return;
+  }
+  Com<ID3D11DeviceContext4> ctx4;
+  CHECK_HR(T, c.ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void **)&ctx4));
+  const int N = 32;
+  const int before = count_open_fds();
+  ID3D11Fence *fence = nullptr;
+  CHECK_HR(T, dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void **)&fence));
+  int registered = 0;
+  for (int i = 0; i < N; i++) {
+    void *event = dxmt_event_create(0, 0);
+    if (!event)
+      break;
+    if (SUCCEEDED(fence->SetEventOnCompletion(1ull << 40, (HANDLE)event)))
+      registered++;
+    int fd = dxmt_event_dup_fd(event);
+    if (fd >= 0)
+      close(fd);
+    dxmt_event_close(event);
+  }
+  CHECK(T, registered == N, emit("[INFO]   registered = %d", registered));
+  void *reached = dxmt_event_create(0, 0);
+  CHECK(T, reached != nullptr, fence->Release(); return);
+  CHECK_HR(T, fence->SetEventOnCompletion(1, (HANDLE)reached));
+  CHECK_HR(T, ctx4->Signal(fence, 1));
+  const int held = count_open_fds();
+  fence->Release();
+  int wait = dxmt_event_wait(reached, 5ull * 1000 * 1000 * 1000);
+  CHECK(T, wait == 0 /* DXN_WAIT_SIGNALED */, emit("[INFO]   wait = %d", wait));
+  dxmt_event_close(reached);
+  int after = count_open_fds();
+  for (int i = 0; i < 2000 && after > before; i++) {
+    usleep(1000);
+    after = count_open_fds();
+  }
+  emit("[INFO] %s: open fds before %d, with %d waits pending %d, after the release %d", T, before, N, held, after);
+  CHECK(T, held - before >= N);
+  CHECK(T, after <= before);
+}
+
 static void
 test_srgb(Ctx &c) {
   const char *T = "srgb_write";
@@ -1315,6 +1375,7 @@ main(int argc, char **argv) {
   test_compute(c);
   test_query_event(c);
   test_fence_event(c);
+  test_fence_event_release(c);
   test_srgb(c);
   test_bc1_texture(c);
 

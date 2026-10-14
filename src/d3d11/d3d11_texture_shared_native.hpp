@@ -4,7 +4,7 @@
  * On Windows/Wine the MISC_SHARED path rides D3DKMT + mach-port shared
  * IOSurfaces; neither exists in a native macOS build.  Here a shared
  * texture is instead one linear plane of anonymous shared memory:
- * IDXGIResource::GetSharedHandle returns a pointer to the POD below, whose
+ * IDXGIResource::GetSharedHandle returns a pointer to a dxn_shared_texture, whose
  * fd travels to the peer process via SCM_RIGHTS.  A peer may mmap the fd
  * directly, so the texture's pixels MUST live in the shm at the recorded
  * stride — achieved with a linear MTLTexture over a
@@ -21,11 +21,9 @@
 
 namespace dxmt {
 
-/* The GetSharedHandle/OpenSharedResource wire format is the embedder
- * handle type; alias it so the internal code has one source of truth. */
-using shm_texture_pod = dxmt_shared_texture_handle;
-
-static_assert(sizeof(shm_texture_pod) == 64, "wire format");
+/* The GetSharedHandle/OpenSharedResource wire format is directx-native's
+ * shared-texture descriptor (its layout is asserted there). */
+using shm_texture_pod = dxn_shared_texture;
 
 /*
  * Build a linear shm-backed texture for `finalDesc` (already normalized by
@@ -33,8 +31,9 @@ static_assert(sizeof(shm_texture_pod) == 64, "wire format");
  *
  * import_fd < 0: create a fresh anonymous shm region (producer);
  * import_fd >= 0: map the given fd (consumer; the fd is NOT consumed) and
- * use import_stride/import_size verbatim — the byte-exact contract with the
- * producer.
+ * use import_stride/import_size/import_offset verbatim — the byte-exact
+ * contract with the producer (the surface starts import_offset bytes into
+ * the fd).
  *
  * On success out_pod is fully filled and owns a NEW fd (close it when the
  * owning resource dies), and out_texture/out_allocation hold the linear
@@ -42,8 +41,8 @@ static_assert(sizeof(shm_texture_pod) == 64, "wire format");
  */
 HRESULT AllocateShmLinearTexture2D(
     MTLD3D11Device *pDevice, const D3D11_TEXTURE2D_DESC1 &finalDesc, const WMTTextureInfo &info, int import_fd,
-    uint64_t import_stride, uint64_t import_size, Rc<Texture> &out_texture, Rc<TextureAllocation> &out_allocation,
-    shm_texture_pod &out_pod
+    uint64_t import_stride, uint64_t import_size, uint64_t import_offset, Rc<Texture> &out_texture,
+    Rc<TextureAllocation> &out_allocation, shm_texture_pod &out_pod
 );
 
 } // namespace dxmt

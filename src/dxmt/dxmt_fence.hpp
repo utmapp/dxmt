@@ -73,8 +73,11 @@ public:
   void reset();
 
   Fence(WMT::Device device);
+  ~Fence();
 
 private:
+  void cancelEvents();
+
   WMT::Device device_;
   WMT::Reference<WMT::SharedEvent> event_;
   uint64_t last_signaled_ = 0;

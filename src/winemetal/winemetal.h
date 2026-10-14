@@ -1875,6 +1875,13 @@ WINEMETAL_API void MTLSharedEvent_setWin32EventAtValue(
     obj_handle_t event, obj_handle_t shared_event_listener, void *nt_event_handle, uint64_t at_value
 );
 
+/* Ends the events MTLSharedEvent_setWin32EventAtValue registered on event and
+ * the GPU has not reached, once after_event reaches after_value (at once when
+ * after_event is NULL): one whose value event has reached by then is set, the
+ * others are dropped unsignalled.  For the owner of event going away. */
+WINEMETAL_API void
+MTLSharedEvent_cancelWin32Events(obj_handle_t event, obj_handle_t after_event, uint64_t after_value);
+
 WINEMETAL_API obj_handle_t MTLDevice_newFence(obj_handle_t device);
 
 WINEMETAL_API obj_handle_t MTLDevice_newEvent(obj_handle_t device);

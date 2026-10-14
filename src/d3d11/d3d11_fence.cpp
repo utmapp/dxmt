@@ -11,9 +11,16 @@ public:
       MTLD3D11DeviceChild<MTLD3D11Fence>(pDevice) {
     this->event = std::move(event);
     local_kmt = handle;
+    queue_event = pDevice->GetDXMTDevice().queue().event;
   };
 
   ~MTLD3D11FenceImpl() {
+    /* Nothing raises the fence after its last reference goes but the GPU
+     * work its Signals queued, so a SetEventOnCompletion value that work
+     * does not reach is never reached; end those registrations then, or
+     * each keeps its event (and the event's fds) for good. */
+    uint64_t after = queue_value_after_signals.load(std::memory_order_acquire);
+    MTLSharedEvent_cancelWin32Events(event.handle, after ? queue_event.handle : NULL_OBJECT_HANDLE, after);
     if (local_kmt) {
       D3DKMT_DESTROYSYNCHRONIZATIONOBJECT destroy = {};
       destroy.hSyncObject = local_kmt;

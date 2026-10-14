@@ -281,6 +281,12 @@ struct unixcall_mtlsharedevent_setevent {
   uint64_t value;
 };
 
+struct unixcall_mtlsharedevent_cancelevents {
+  obj_handle_t shared_event;
+  obj_handle_t after_event;
+  uint64_t after_value;
+};
+
 struct unixcall_mtlsharedevent_createmachport {
   obj_handle_t event;
   uint32_t ret_mach_port;
