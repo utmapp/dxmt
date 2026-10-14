@@ -604,11 +604,19 @@ public:
   HRESULT STDMETHODCALLTYPE Signal(ID3D11Fence *pFence, UINT64 Value) override {
     auto fence = static_cast<MTLD3D11Fence *>(pFence);
 
+    /* One hold of the (recursive) device lock over the signal, its flush and
+     * the read of the event id that flush committed: an event query ended
+     * on another thread in between would move the id on to a chunk nothing
+     * may ever commit, and the fence's release would wait for it. */
+    std::lock_guard<d3d11_device_mutex> lock(mutex);
     InvalidateCurrentPass();
     EmitOP([event = fence->event, Value](ArgumentEncodingContext &enc) mutable {
       enc.signalEvent(std::move(event), Value);
     });
     Flush();
+    uint64_t done = cmd_queue.GetCurrentEventSeqId();
+    if (done > fence->queue_value_after_signals.load(std::memory_order_relaxed))
+      fence->queue_value_after_signals.store(done, std::memory_order_release);
 
     return S_OK;
   }

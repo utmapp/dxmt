@@ -2655,6 +2655,12 @@ _MTLSharedEvent_setWin32EventAtValue(void *obj) {
   return STATUS_SUCCESS;
 }
 
+/* The block holds the bare NT handle and pins nothing. */
+static NTSTATUS
+_MTLSharedEvent_cancelWin32Events(void *obj) {
+  return STATUS_SUCCESS;
+}
+
 static NTSTATUS
 _SharedEventListener_start(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
@@ -2698,24 +2704,126 @@ _SharedEventListener_destroy(void *obj) {
 
 #else
 
-#include "dxmt_native_event.h"
+#include <directx-native/dxn_event.h>
+#include <pthread.h>
 
-/* Native: the HANDLE is a dxmt_native_event (see dxmt_native_event.h) created
- * by the embedder and handed to ID3D11Fence::SetEventOnCompletion.  The
- * embedder may close the HANDLE before the GPU reaches the value (its waiter
- * only holds the exported fd), so the block must not capture the HANDLE —
- * take a reference on the shared core now and signal+release through it. */
+/* Native: the HANDLE is a directx-native event (dxn_event.h) created by the
+ * embedder and handed to ID3D11Fence::SetEventOnCompletion.  The embedder may
+ * close the HANDLE before the GPU reaches the value (its waiter only holds
+ * the exported fd), so the block must not capture the HANDLE — pin the event
+ * with a duplicate now and signal+close through that.
+ *
+ * Metal never retracts a notification, and a pending one retains its
+ * MTLSharedEvent, so a value nothing will reach would keep the pin (and its
+ * fds) for good.  The pin therefore lives in a record the MTLSharedEvent
+ * lists (an associated set) as well as the block: whichever of the block and
+ * MTLSharedEvent_cancelWin32Events takes it first signals and/or closes it. */
+@interface DXMTNativePendingWin32Event : NSObject {
+@public
+  _Atomic(void *) pinned;
+  uint64_t value;
+}
+@end
+
+@implementation DXMTNativePendingWin32Event
+- (void)dealloc {
+  void *pinned_event = atomic_exchange(&pinned, NULL);
+  if (pinned_event)
+    dxn_event_close(pinned_event);
+  [super dealloc];
+}
+@end
+
+static pthread_mutex_t pending_win32_events_lock = PTHREAD_MUTEX_INITIALIZER;
+static char pending_win32_events_key;
+
 static NTSTATUS
 _MTLSharedEvent_setWin32EventAtValue(void *obj) {
   struct unixcall_mtlsharedevent_setevent *params = obj;
-  struct dxmt_evt_core *core = dxmt_evt_core_retain((void *)params->event_handle);
-  if (!core)
+  id<MTLSharedEvent> shared_event = (id<MTLSharedEvent>)params->shared_event;
+  void *pinned = dxn_event_duplicate((void *)params->event_handle);
+  if (!pinned)
     return STATUS_SUCCESS;
-  [(id<MTLSharedEvent>)params->shared_event
-      notifyListener:(MTLSharedEventListener *)params->shared_event_listener
-             atValue:params->value
+  DXMTNativePendingWin32Event *pending = [[DXMTNativePendingWin32Event alloc] init];
+  atomic_store(&pending->pinned, pinned);
+  pending->value = params->value;
+
+  pthread_mutex_lock(&pending_win32_events_lock);
+  NSMutableSet *set = objc_getAssociatedObject(shared_event, &pending_win32_events_key);
+  if (!set) {
+    set = [[NSMutableSet alloc] init];
+    objc_setAssociatedObject(shared_event, &pending_win32_events_key, set, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [set release];
+  }
+  [set addObject:pending];
+  pthread_mutex_unlock(&pending_win32_events_lock);
+
+  [shared_event notifyListener:(MTLSharedEventListener *)params->shared_event_listener
+                       atValue:params->value
+                         block:^(id<MTLSharedEvent> _e, uint64_t _v) {
+                           void *pinned_event = atomic_exchange(&pending->pinned, NULL);
+                           if (pinned_event) {
+                             dxn_event_signal(pinned_event);
+                             dxn_event_close(pinned_event);
+                           }
+                           pthread_mutex_lock(&pending_win32_events_lock);
+                           [set removeObject:pending];
+                           pthread_mutex_unlock(&pending_win32_events_lock);
+                         }];
+  [pending release];
+  return STATUS_SUCCESS;
+}
+
+static void
+cancel_pending_win32_events(id<MTLSharedEvent> shared_event) {
+  pthread_mutex_lock(&pending_win32_events_lock);
+  NSMutableSet *set = objc_getAssociatedObject(shared_event, &pending_win32_events_key);
+  NSSet *pending = set ? [set copy] : nil;
+  [set removeAllObjects];
+  pthread_mutex_unlock(&pending_win32_events_lock);
+  if (!pending)
+    return;
+  uint64_t reached = shared_event.signaledValue;
+  bool dropped = false;
+  for (DXMTNativePendingWin32Event *record in pending) {
+    void *pinned_event = atomic_exchange(&record->pinned, NULL);
+    if (!pinned_event)
+      continue;
+    if (reached >= record->value)
+      dxn_event_signal(pinned_event);
+    else
+      dropped = true;
+    dxn_event_close(pinned_event);
+  }
+  [pending release];
+  /* Metal lets a pending notification (and the MTLSharedEvent it retains) go
+   * only by running it.  Nothing raises the event once its owner is gone, so
+   * raising it here costs nobody anything and frees both; the blocks find
+   * their pins taken. */
+  if (dropped)
+    shared_event.signaledValue = UINT64_MAX;
+}
+
+static NTSTATUS
+_MTLSharedEvent_cancelWin32Events(void *obj) {
+  struct unixcall_mtlsharedevent_cancelevents *params = obj;
+  id<MTLSharedEvent> shared_event = (id<MTLSharedEvent>)params->shared_event;
+  if (!params->after_event) {
+    cancel_pending_win32_events(shared_event);
+    return STATUS_SUCCESS;
+  }
+  static MTLSharedEventListener *listener;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    listener = [[MTLSharedEventListener alloc] init];
+  });
+  [shared_event retain];
+  [(id<MTLSharedEvent>)params->after_event
+      notifyListener:listener
+             atValue:params->after_value
                block:^(id<MTLSharedEvent> _e, uint64_t _v) {
-                 dxmt_evt_core_signal_release(core);
+                 cancel_pending_win32_events(shared_event);
+                 [shared_event release];
                }];
   return STATUS_SUCCESS;
 }
@@ -3312,6 +3420,7 @@ const void *__wine_unix_call_funcs[] = {
     &_MTLResidencySet_commit,
     &_MTLCommandQueue_addResidencySet,
     &_MTLDevice_newBufferMapped,
+    &_MTLSharedEvent_cancelWin32Events,
 };
 
 #ifndef DXMT_NATIVE
@@ -3455,5 +3564,6 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_MTLResidencySet_commit,
     &_MTLCommandQueue_addResidencySet,
     &_MTLDevice_newBufferMapped,
+    &_MTLSharedEvent_cancelWin32Events,
 };
 #endif

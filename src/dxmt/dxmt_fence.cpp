@@ -36,8 +36,25 @@ Fence::Fence(WMT::Device device) : device_(device) {
   reset();
 }
 
+/* Once a fence is gone, or rewound onto a new event, nothing raises its
+ * event past the highest value signalled on it, which queued GPU work (a
+ * queue does not keep the fence alive) may still be on its way to; a
+ * SetEventOnCompletion value above it is never reached.  End those
+ * registrations when the event gets there, or each keeps its event (and the
+ * event's fds) for good. */
+void
+Fence::cancelEvents() {
+  MTLSharedEvent_cancelWin32Events(event_.handle, event_.handle, last_signaled_);
+}
+
+Fence::~Fence() {
+  cancelEvents();
+}
+
 void
 Fence::reset() {
+  if (event_.handle != NULL_OBJECT_HANDLE)
+    cancelEvents();
   this->event_ = device_.newSharedEvent();
 }
 
