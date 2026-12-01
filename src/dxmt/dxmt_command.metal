@@ -251,6 +251,51 @@ struct present_data {
   return output;
 }
 
+/* A stretch blit: the destination rectangle is the viewport, and the quad's
+ * uv goes through a 2x2 matrix and an offset onto the source rectangle, in
+ * the source's normalized coordinates.  The matrix carries the scale and
+ * the quarter turns. */
+struct DXMTStretchBlitData {
+  float4 uv_matrix; /* u' = dot(uv, xy), v' = dot(uv, zw) */
+  float2 uv_offset;
+  uint linear;
+  uint reserved;
+};
+
+constexpr sampler stretch_blit_point(coord::normalized, filter::nearest, address::clamp_to_edge);
+constexpr sampler stretch_blit_linear(coord::normalized, filter::linear, address::clamp_to_edge);
+
+float2 stretch_blit_uv(float2 uv, constant DXMTStretchBlitData& data) {
+  return float2(uv.x * data.uv_matrix.x + uv.y * data.uv_matrix.y,
+                uv.x * data.uv_matrix.z + uv.y * data.uv_matrix.w) + data.uv_offset;
+}
+
+[[fragment]] float4 fs_stretch_blit(
+    present_data input [[stage_in]],
+    texture2d<float, access::sample> source [[texture(0)]],
+    constant DXMTStretchBlitData& data [[buffer(kCustomBufferArgumentIndex0)]]
+) {
+  float2 uv = stretch_blit_uv(input.uv, data);
+  return data.linear ? source.sample(stretch_blit_linear, uv) : source.sample(stretch_blit_point, uv);
+}
+
+/* A multisampled source is resolved: the samples of the nearest texel are
+ * averaged. */
+[[fragment]] float4 fs_stretch_blit_ms(
+    present_data input [[stage_in]],
+    texture2d_ms<float, access::read> source [[texture(0)]],
+    constant DXMTStretchBlitData& data [[buffer(kCustomBufferArgumentIndex0)]]
+) {
+  float2 size = float2(source.get_width(), source.get_height());
+  float2 at = clamp(stretch_blit_uv(input.uv, data) * size, float2(0), size - float2(1));
+  const uint count = source.get_num_samples();
+  float4 output = float4(0);
+  for (uint i = 0; i < count; i++) {
+    output += source.read(uint2(at), i);
+  }
+  return output / count;
+}
+
 constant constexpr float PQ_M1 = 0.1593017578125;
 constant constexpr float PQ_M2 = 78.84375;
 constant constexpr float PQ_C1 = 0.8359375;

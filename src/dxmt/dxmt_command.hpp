@@ -229,6 +229,32 @@ private:
   TextureViewKey clearing_texture_view_;
 };
 
+/* One subresource rectangle drawn onto another with a sampler: what a blit
+ * encoder cannot do (scale, filter, convert, turn).  The pass is its own;
+ * the caller has ended whatever pass was open. */
+class StretchBlitContext {
+public:
+  StretchBlitContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx);
+
+  /* uv_matrix and uv_offset take the destination rectangle's [0,1]^2 onto
+   * the source, in the source's normalized coordinates. */
+  void blit(
+      const Rc<Texture> &src, TextureViewKey src_view, const Rc<Texture> &dst, TextureViewKey dst_view,
+      uint32_t dst_x, uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, const std::array<float, 4> &uv_matrix,
+      const std::array<float, 2> &uv_offset, bool linear
+  );
+
+private:
+  ArgumentEncodingContext &ctx_;
+  WMT::Device device_;
+  WMT::Reference<WMT::Function> vs_quad_;
+  WMT::Reference<WMT::Function> fs_blit_;
+  WMT::Reference<WMT::Function> fs_blit_ms_;
+  WMT::Reference<WMT::DepthStencilState> depth_readonly_state_;
+  /* By the destination's pixel format, and whether the source is multisampled. */
+  std::unordered_map<uint64_t, WMT::Reference<WMT::RenderPipelineState>> pso_cache_;
+};
+
 class DepthStencilBlitContext {
 
 public:
