@@ -274,7 +274,7 @@ void
 StretchBlitContext::blit(
     const Rc<Texture> &src, TextureViewKey src_view, const Rc<Texture> &dst, TextureViewKey dst_view, uint32_t dst_x,
     uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, const std::array<float, 4> &uv_matrix,
-    const std::array<float, 2> &uv_offset, bool linear
+    const std::array<float, 2> &uv_offset, const std::array<float, 4> &uv_clamp, bool linear
 ) {
   WMT::Reference<WMT::Error> err;
 
@@ -342,8 +342,13 @@ StretchBlitContext::blit(
     float uv_offset[2];
     uint32_t linear;
     uint32_t reserved;
+    float uv_clamp[4];
   } data = {
-      {uv_matrix[0], uv_matrix[1], uv_matrix[2], uv_matrix[3]}, {uv_offset[0], uv_offset[1]}, linear ? 1u : 0u, 0u
+      {uv_matrix[0], uv_matrix[1], uv_matrix[2], uv_matrix[3]},
+      {uv_offset[0], uv_offset[1]},
+      linear ? 1u : 0u,
+      0u,
+      {uv_clamp[0], uv_clamp[1], uv_clamp[2], uv_clamp[3]},
   };
   auto &setdata = ctx_.encodeRenderCommand<wmtcmd_render_setbytes>();
   setdata.type = WMTRenderCommandSetFragmentBytes;

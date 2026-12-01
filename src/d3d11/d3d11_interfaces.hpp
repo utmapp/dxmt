@@ -39,6 +39,27 @@ DEFINE_COM_INTERFACE("19a8e35a-38be-418f-94e3-9f7323936870", IMTLD3D11ContextExt
   ) = 0;
 };
 
+/* Filter of IMTLD3D11ContextExt2::Blt. */
+typedef enum MTL_BLT_FILTER {
+  MTL_BLT_FILTER_POINT = 0,
+  MTL_BLT_FILTER_LINEAR = 1,
+} MTL_BLT_FILTER;
+
+DEFINE_COM_INTERFACE("d3923e86-e07e-4404-aa79-2bff6ea4ca2c", IMTLD3D11ContextExt2) : public IMTLD3D11ContextExt1 {
+  /* One subresource rectangle onto another, scaled, converted and turned,
+   * with none of the context's D3D11 state touched.  The immediate context
+   * only; 2D colour textures which are not integer or block compressed; a
+   * single-sampled destination, a multisampled source is resolved.  A NULL
+   * rectangle is the whole subresource.  Rotation is a DXGI_MODE_ROTATION:
+   * ROTATE90 turns the picture a quarter turn counter-clockwise (the
+   * source's top left corner at the destination's bottom left), ROTATE270
+   * a quarter turn clockwise. */
+  virtual HRESULT STDMETHODCALLTYPE Blt(
+      ID3D11Resource *pDstResource, UINT DstSubresource, const RECT *pDstRect, ID3D11Resource *pSrcResource,
+      UINT SrcSubresource, const RECT *pSrcRect, MTL_BLT_FILTER Filter, DXGI_MODE_ROTATION Rotation
+  ) = 0;
+};
+
 DEFINE_COM_INTERFACE("efc77ae6-2179-4c0a-b844-7661ca0dcde7", IMTLD3D11DeviceExt)
     : public IUnknown {
   virtual void STDMETHODCALLTYPE SetShaderExtensionSlot(UINT Slot) = 0;

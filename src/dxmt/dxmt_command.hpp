@@ -237,11 +237,13 @@ public:
   StretchBlitContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx);
 
   /* uv_matrix and uv_offset take the destination rectangle's [0,1]^2 onto
-   * the source, in the source's normalized coordinates. */
+   * the source, in the source's normalized coordinates; uv_clamp (min u,
+   * min v, max u, max v) bounds what is read there, the source rectangle
+   * inset by half a texel. */
   void blit(
       const Rc<Texture> &src, TextureViewKey src_view, const Rc<Texture> &dst, TextureViewKey dst_view,
       uint32_t dst_x, uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, const std::array<float, 4> &uv_matrix,
-      const std::array<float, 2> &uv_offset, bool linear
+      const std::array<float, 2> &uv_offset, const std::array<float, 4> &uv_clamp, bool linear
   );
 
 private:
