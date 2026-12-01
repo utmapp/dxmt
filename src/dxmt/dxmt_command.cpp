@@ -254,6 +254,121 @@ ClearRenderTargetContext::end() {
   clearing_texture_view_ = 0;
 };
 
+StretchBlitContext::StretchBlitContext(WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx) :
+    ctx_(ctx),
+    device_(device) {
+  auto library = lib.getLibrary();
+  vs_quad_ = library.newFunction("vs_present_quad");
+  fs_blit_ = library.newFunction("fs_stretch_blit");
+  fs_blit_ms_ = library.newFunction("fs_stretch_blit_ms");
+
+  WMTDepthStencilInfo ds_info;
+  ds_info.front_stencil.enabled = false;
+  ds_info.back_stencil.enabled = false;
+  ds_info.depth_compare_function = WMTCompareFunctionAlways;
+  ds_info.depth_write_enabled = false;
+  depth_readonly_state_ = device.newDepthStencilState(ds_info);
+}
+
+void
+StretchBlitContext::blit(
+    const Rc<Texture> &src, TextureViewKey src_view, const Rc<Texture> &dst, TextureViewKey dst_view, uint32_t dst_x,
+    uint32_t dst_y, uint32_t dst_width, uint32_t dst_height, const std::array<float, 4> &uv_matrix,
+    const std::array<float, 2> &uv_offset, const std::array<float, 4> &uv_clamp, bool linear
+) {
+  WMT::Reference<WMT::Error> err;
+
+  const auto format = dst->pixelFormat(dst_view);
+  const bool src_ms = src->sampleCount() > 1;
+  const uint64_t key = (uint64_t)format << 1 | (src_ms ? 1 : 0);
+
+  if (!pso_cache_.contains(key)) {
+    WMTRenderPipelineInfo pipeline_info;
+    WMT::InitializeRenderPipelineInfo(pipeline_info);
+    pipeline_info.raster_sample_count = 1;
+    pipeline_info.vertex_function = vs_quad_;
+    pipeline_info.fragment_function = src_ms ? fs_blit_ms_ : fs_blit_;
+    pipeline_info.colors[0].pixel_format = format;
+    pipeline_info.rasterization_enabled = true;
+    pipeline_info.input_primitive_topology = WMTPrimitiveTopologyClassTriangle;
+    auto pso = device_.newRenderPipelineState(pipeline_info, err);
+    if (pso == nullptr) {
+      ERR("Failed to create StretchBlit PSO of format ", format, ": ", err.description().getUTF8String());
+    }
+    pso_cache_.emplace(key, std::move(pso));
+  }
+
+  WMT::RenderPipelineState pso = pso_cache_.at(key);
+  if (!pso)
+    return;
+
+  auto &pass_info = *ctx_.startRenderPass(0, 0, 1, 0);
+
+  auto &color = pass_info.colors[0];
+  color.attachment = ctx_.access<PipelineStage::Pixel>(dst, dst_view, ResourceAccess::Write);
+  color.depth_plane = 0;
+  color.load_action = WMTLoadActionLoad;
+  color.store_action = WMTStoreActionStore;
+
+  pass_info.render_target_width = dst->width(dst_view);
+  pass_info.render_target_height = dst->height(dst_view);
+  pass_info.render_target_array_length = 0;
+  pass_info.default_raster_sample_count = 1;
+
+  auto &setpso = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
+  setpso.type = WMTRenderCommandSetPSO;
+  setpso.pso = pso;
+
+  auto &setvp = ctx_.encodeRenderCommand<wmtcmd_render_setviewport>();
+  setvp.type = WMTRenderCommandSetViewport;
+  setvp.viewport = {(double)dst_x, (double)dst_y, (double)dst_width, (double)dst_height, 0.0, 1.0};
+
+  auto &setscr = ctx_.encodeRenderCommand<wmtcmd_render_setscissorrect>();
+  setscr.type = WMTRenderCommandSetScissorRect;
+  setscr.scissor_rect = {dst_x, dst_y, dst_width, dst_height};
+
+  auto &setdsso = ctx_.encodeRenderCommand<wmtcmd_render_setdsso>();
+  setdsso.type = WMTRenderCommandSetDSSO;
+  setdsso.dsso = depth_readonly_state_.handle;
+  setdsso.stencil_ref = 0;
+
+  auto &settex = ctx_.encodeRenderCommand<wmtcmd_render_settexture>();
+  settex.type = WMTRenderCommandSetFragmentTexture;
+  settex.texture = ctx_.access<PipelineStage::Pixel>(src, src_view, ResourceAccess::Read).texture;
+  settex.index = 0;
+
+  struct {
+    float uv_matrix[4];
+    float uv_offset[2];
+    uint32_t linear;
+    uint32_t reserved;
+    float uv_clamp[4];
+  } data = {
+      {uv_matrix[0], uv_matrix[1], uv_matrix[2], uv_matrix[3]},
+      {uv_offset[0], uv_offset[1]},
+      linear ? 1u : 0u,
+      0u,
+      {uv_clamp[0], uv_clamp[1], uv_clamp[2], uv_clamp[3]},
+  };
+  auto &setdata = ctx_.encodeRenderCommand<wmtcmd_render_setbytes>();
+  setdata.type = WMTRenderCommandSetFragmentBytes;
+  void *temp = ctx_.allocate_cpu_heap(sizeof(data), 16);
+  memcpy(temp, &data, sizeof(data));
+  setdata.bytes.set(temp);
+  setdata.length = sizeof(data);
+  setdata.index = kCustomBufferArgumentIndex0;
+
+  auto &draw = ctx_.encodeRenderCommand<wmtcmd_render_draw>();
+  draw.type = WMTRenderCommandDraw;
+  draw.primitive_type = WMTPrimitiveTypeTriangle;
+  draw.vertex_start = 0;
+  draw.vertex_count = 3;
+  draw.base_instance = 0;
+  draw.instance_count = 1;
+
+  ctx_.endPass();
+}
+
 DepthStencilBlitContext::DepthStencilBlitContext(
     WMT::Device device, InternalCommandLibrary &lib, ArgumentEncodingContext &ctx
 ) :

@@ -251,6 +251,70 @@ struct present_data {
   return output;
 }
 
+/* A stretch blit: the destination rectangle is the viewport, and the quad's
+ * uv goes through a 2x2 matrix and an offset onto the source rectangle, in
+ * the source's normalized coordinates.  The matrix carries the scale and
+ * the quarter turns.  uv_clamp is the source rectangle inset by half a
+ * texel (min uv, max uv): the samplers clamp to the texture, not the
+ * rectangle, so a linear filter at its edge would otherwise take in texels
+ * from outside it. */
+struct DXMTStretchBlitData {
+  float4 uv_matrix; /* u' = dot(uv, xy), v' = dot(uv, zw) */
+  float2 uv_offset;
+  uint linear;
+  uint reserved;
+  float4 uv_clamp;
+};
+
+constexpr sampler stretch_blit_point(coord::normalized, filter::nearest, address::clamp_to_edge);
+constexpr sampler stretch_blit_linear(coord::normalized, filter::linear, address::clamp_to_edge);
+
+float2 stretch_blit_uv(float2 uv, constant DXMTStretchBlitData& data) {
+  float2 at = float2(uv.x * data.uv_matrix.x + uv.y * data.uv_matrix.y,
+                     uv.x * data.uv_matrix.z + uv.y * data.uv_matrix.w) + data.uv_offset;
+  return clamp(at, data.uv_clamp.xy, data.uv_clamp.zw);
+}
+
+[[fragment]] float4 fs_stretch_blit(
+    present_data input [[stage_in]],
+    texture2d<float, access::sample> source [[texture(0)]],
+    constant DXMTStretchBlitData& data [[buffer(kCustomBufferArgumentIndex0)]]
+) {
+  float2 uv = stretch_blit_uv(input.uv, data);
+  return data.linear ? source.sample(stretch_blit_linear, uv) : source.sample(stretch_blit_point, uv);
+}
+
+float4 stretch_blit_resolve(texture2d_ms<float, access::read> source, uint2 at) {
+  const uint count = source.get_num_samples();
+  float4 output = float4(0);
+  for (uint i = 0; i < count; i++) {
+    output += source.read(at, i);
+  }
+  return output / count;
+}
+
+/* A multisampled source cannot be sampled: each texel it reads is the
+ * average of its samples, the nearest one or, linear, the four around the
+ * point weighted as a bilinear filter weights them, within the rectangle. */
+[[fragment]] float4 fs_stretch_blit_ms(
+    present_data input [[stage_in]],
+    texture2d_ms<float, access::read> source [[texture(0)]],
+    constant DXMTStretchBlitData& data [[buffer(kCustomBufferArgumentIndex0)]]
+) {
+  float2 size = float2(source.get_width(), source.get_height());
+  float2 at = stretch_blit_uv(input.uv, data) * size;
+  if (!data.linear)
+    return stretch_blit_resolve(source, uint2(at));
+  /* the texels at the rectangle's edges, from the centres uv_clamp holds */
+  float2 lo = round(data.uv_clamp.xy * size - 0.5), hi = round(data.uv_clamp.zw * size - 0.5);
+  float2 p = at - 0.5;
+  float2 p0 = floor(p);
+  float2 f = p - p0;
+  uint2 a = uint2(clamp(p0, lo, hi)), b = uint2(clamp(p0 + 1, lo, hi));
+  return mix(mix(stretch_blit_resolve(source, a), stretch_blit_resolve(source, uint2(b.x, a.y)), f.x),
+             mix(stretch_blit_resolve(source, uint2(a.x, b.y)), stretch_blit_resolve(source, b), f.x), f.y);
+}
+
 constant constexpr float PQ_M1 = 0.1593017578125;
 constant constexpr float PQ_M2 = 78.84375;
 constant constexpr float PQ_C1 = 0.8359375;
