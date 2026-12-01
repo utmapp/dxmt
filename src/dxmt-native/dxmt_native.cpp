@@ -13,6 +13,7 @@
 #include "log/log.hpp"
 #include "dxmt_native.h"
 #include "../d3d11/d3d11_resource.hpp"
+#include "../d3d11/d3d11_interfaces.hpp"
 
 #include <directx-native/dxn_log.h>
 
@@ -83,4 +84,30 @@ dxmt_d3d11_buffer_external_cookie(void *d3d11_buffer, const void *mapped_ptr, ui
                  ->dynamicBufferExternalCookie(const_cast<void *>(mapped_ptr), out_cookie)
              ? 0
              : -1;
+}
+
+extern "C" int32_t
+dxmt_d3d11_context_blt(
+    void *d3d11_context, void *dst_resource, uint32_t dst_subresource, const dxn_rect *dst_rect, void *src_resource,
+    uint32_t src_subresource, const dxn_rect *src_rect, uint32_t filter, uint32_t rotation
+) {
+  if (!d3d11_context || !dst_resource || !src_resource)
+    return (int32_t)E_INVALIDARG;
+  IMTLD3D11ContextExt2 *ext = nullptr;
+  if (FAILED(static_cast<ID3D11DeviceContext *>(d3d11_context)
+                 ->QueryInterface(__uuidof(IMTLD3D11ContextExt2), reinterpret_cast<void **>(&ext))) ||
+      !ext)
+    return (int32_t)E_INVALIDARG; /* not a context of this library: outside the contract */
+  RECT dr, sr;
+  if (dst_rect)
+    dr = RECT{dst_rect->left, dst_rect->top, dst_rect->right, dst_rect->bottom};
+  if (src_rect)
+    sr = RECT{src_rect->left, src_rect->top, src_rect->right, src_rect->bottom};
+  const HRESULT hr = ext->Blt(
+      static_cast<ID3D11Resource *>(dst_resource), dst_subresource, dst_rect ? &dr : nullptr,
+      static_cast<ID3D11Resource *>(src_resource), src_subresource, src_rect ? &sr : nullptr,
+      static_cast<MTL_BLT_FILTER>(filter), static_cast<DXGI_MODE_ROTATION>(rotation)
+  );
+  ext->Release();
+  return (int32_t)hr;
 }

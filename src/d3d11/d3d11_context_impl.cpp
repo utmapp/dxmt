@@ -648,7 +648,8 @@ public:
       return S_OK;
     }
 
-    if (riid == __uuidof(IMTLD3D11ContextExt) || riid == __uuidof(IMTLD3D11ContextExt1)) {
+    if (riid == __uuidof(IMTLD3D11ContextExt) || riid == __uuidof(IMTLD3D11ContextExt1) ||
+        riid == __uuidof(IMTLD3D11ContextExt2)) {
       *ppvObject = ref(&ext_);
       return S_OK;
     }
@@ -5549,7 +5550,7 @@ public:
 };
 
 template <typename ContextInternalState>
-class MTLD3D11ContextExt : public IMTLD3D11ContextExt1 {
+class MTLD3D11ContextExt : public IMTLD3D11ContextExt2 {
   class CachedTemporalScaler {
   public:
     WMTPixelFormat color_pixel_format;
@@ -5598,6 +5599,180 @@ public:
       break;
     }
     return WMTPixelFormatInvalid;
+  }
+
+  /* The colour format a blit views a TYPELESS texture as.  DXMT gives such a
+   * texture the UINT format of its layout (R10G10B10A2_TYPELESS is
+   * RGB10A2Uint), which a sampler cannot filter and a float colour target
+   * cannot take; the typeless layouts it gives a colour format already are
+   * left as they are. */
+  static DXGI_FORMAT BltColourFormat(DXGI_FORMAT format) {
+    switch (format) {
+    case DXGI_FORMAT_R32G32B32A32_TYPELESS:
+      return DXGI_FORMAT_R32G32B32A32_FLOAT;
+    case DXGI_FORMAT_R32G32B32_TYPELESS:
+      return DXGI_FORMAT_R32G32B32_FLOAT;
+    case DXGI_FORMAT_R32G32_TYPELESS:
+      return DXGI_FORMAT_R32G32_FLOAT;
+    case DXGI_FORMAT_R10G10B10A2_TYPELESS:
+      return DXGI_FORMAT_R10G10B10A2_UNORM;
+    case DXGI_FORMAT_R16G16_TYPELESS:
+      return DXGI_FORMAT_R16G16_FLOAT;
+    case DXGI_FORMAT_R32_TYPELESS:
+      return DXGI_FORMAT_R32_FLOAT;
+    case DXGI_FORMAT_R8G8_TYPELESS:
+      return DXGI_FORMAT_R8G8_UNORM;
+    case DXGI_FORMAT_R16_TYPELESS:
+      return DXGI_FORMAT_R16_FLOAT;
+    case DXGI_FORMAT_R8_TYPELESS:
+      return DXGI_FORMAT_R8_UNORM;
+    default:
+      return format;
+    }
+  }
+
+  HRESULT STDMETHODCALLTYPE Blt(
+      ID3D11Resource *pDstResource, UINT DstSubresource, const RECT *pDstRect, ID3D11Resource *pSrcResource,
+      UINT SrcSubresource, const RECT *pSrcRect, MTL_BLT_FILTER Filter, DXGI_MODE_ROTATION Rotation
+  ) final {
+    if (ctx_->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)
+      return E_INVALIDARG;
+    if (!pDstResource || !pSrcResource)
+      return E_INVALIDARG;
+    if (Filter != MTL_BLT_FILTER_POINT && Filter != MTL_BLT_FILTER_LINEAR)
+      return E_INVALIDARG;
+    if (Rotation > DXGI_MODE_ROTATION_ROTATE270)
+      return E_INVALIDARG;
+    if (pDstResource == pSrcResource && DstSubresource == SrcSubresource)
+      return E_INVALIDARG;
+    /* Both textures are encoded on this context's queue, whose residency
+     * and hazard tracking only own this device's resources. */
+    for (auto *resource : {pDstResource, pSrcResource}) {
+      Com<ID3D11Device> device;
+      resource->GetDevice(&device);
+      if (device.ptr() != static_cast<ID3D11Device *>(ctx_->device))
+        return E_INVALIDARG;
+    }
+
+    std::lock_guard<typename ContextInternalState::device_mutex_t> lock(ctx_->mutex);
+
+    BlitObject Dst(ctx_->device, pDstResource);
+    BlitObject Src(ctx_->device, pSrcResource);
+    if (Dst.Dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D || Src.Dimension != D3D11_RESOURCE_DIMENSION_TEXTURE2D)
+      return E_INVALIDARG;
+    if (Dst.Texture2DDesc.SampleDesc.Count != 1)
+      return E_INVALIDARG;
+    if (DstSubresource >= Dst.Texture2DDesc.MipLevels * Dst.Texture2DDesc.ArraySize ||
+        SrcSubresource >= Src.Texture2DDesc.MipLevels * Src.Texture2DDesc.ArraySize)
+      return E_INVALIDARG;
+    /* What a sampler reads as a colour and a colour attachment takes.  A
+     * depth-stencil texture is none: an R32_TYPELESS or R16_TYPELESS one is
+     * a depth format underneath, which no colour view reinterprets. */
+    WMTPixelFormat dst_format = WMTPixelFormatInvalid, src_format = WMTPixelFormatInvalid;
+    for (auto [obj, format] : {std::pair{&Dst, &dst_format}, std::pair{&Src, &src_format}}) {
+      if (obj->Texture2DDesc.BindFlags & D3D11_BIND_DEPTH_STENCIL)
+        return E_INVALIDARG;
+      MTL_DXGI_FORMAT_DESC desc;
+      if (FAILED(MTLQueryDXGIFormat(
+              ctx_->device->GetMTLDevice(), BltColourFormat(obj->Texture2DDesc.Format), desc
+          )))
+        return E_INVALIDARG;
+      *format = desc.PixelFormat;
+      if (*format == WMTPixelFormatInvalid || IsIntegerFormat(*format) || IsBlockCompressionFormat(*format) ||
+          DepthStencilPlanarFlags(*format))
+        return E_INVALIDARG;
+    }
+
+    Rc<Texture> src = static_cast<D3D11ResourceCommon *>(pSrcResource)->texture();
+    Rc<Texture> dst = static_cast<D3D11ResourceCommon *>(pDstResource)->texture();
+    if (!src || !dst)
+      return E_INVALIDARG;
+    /* The destination becomes a colour attachment and the source is sampled;
+     * Metal allows neither without the matching usage, which a texture only
+     * has when it was created with the matching bind flags. */
+    if (!(dst->usage() & WMTTextureUsageRenderTarget) || !(src->usage() & WMTTextureUsageShaderRead))
+      return E_INVALIDARG;
+
+    const UINT dst_level = DstSubresource % Dst.Texture2DDesc.MipLevels;
+    const UINT dst_slice = DstSubresource / Dst.Texture2DDesc.MipLevels;
+    const UINT src_level = SrcSubresource % Src.Texture2DDesc.MipLevels;
+    const UINT src_slice = SrcSubresource / Src.Texture2DDesc.MipLevels;
+    const LONG dst_w = std::max(1u, Dst.Texture2DDesc.Width >> dst_level);
+    const LONG dst_h = std::max(1u, Dst.Texture2DDesc.Height >> dst_level);
+    const LONG src_w = std::max(1u, Src.Texture2DDesc.Width >> src_level);
+    const LONG src_h = std::max(1u, Src.Texture2DDesc.Height >> src_level);
+    const RECT dr = pDstRect ? *pDstRect : RECT{0, 0, dst_w, dst_h};
+    const RECT sr = pSrcRect ? *pSrcRect : RECT{0, 0, src_w, src_h};
+    if (dr.left < 0 || dr.top < 0 || dr.right > dst_w || dr.bottom > dst_h || dr.left >= dr.right ||
+        dr.top >= dr.bottom)
+      return E_INVALIDARG;
+    if (sr.left < 0 || sr.top < 0 || sr.right > src_w || sr.bottom > src_h || sr.left >= sr.right ||
+        sr.top >= sr.bottom)
+      return E_INVALIDARG;
+
+    /* The destination rectangle's (x, y) in [0,1]^2, y down, onto the
+     * source rectangle's normalized (u, v). */
+    const float u0 = (float)sr.left / (float)src_w, du = (float)(sr.right - sr.left) / (float)src_w;
+    const float v0 = (float)sr.top / (float)src_h, dv = (float)(sr.bottom - sr.top) / (float)src_h;
+    const std::array<float, 4> uv_clamp = {
+        ((float)sr.left + 0.5f) / (float)src_w, ((float)sr.top + 0.5f) / (float)src_h,
+        ((float)sr.right - 0.5f) / (float)src_w, ((float)sr.bottom - 0.5f) / (float)src_h
+    };
+    std::array<float, 4> uv_matrix;
+    std::array<float, 2> uv_offset;
+    switch (Rotation) {
+    case DXGI_MODE_ROTATION_ROTATE90:
+      /* u = 1 - y, v = x */
+      uv_matrix = {0.f, -du, dv, 0.f};
+      uv_offset = {u0 + du, v0};
+      break;
+    case DXGI_MODE_ROTATION_ROTATE180:
+      /* u = 1 - x, v = 1 - y */
+      uv_matrix = {-du, 0.f, 0.f, -dv};
+      uv_offset = {u0 + du, v0 + dv};
+      break;
+    case DXGI_MODE_ROTATION_ROTATE270:
+      /* u = y, v = 1 - x */
+      uv_matrix = {0.f, du, -dv, 0.f};
+      uv_offset = {u0, v0 + dv};
+      break;
+    default:
+      uv_matrix = {du, 0.f, 0.f, dv};
+      uv_offset = {u0, v0};
+      break;
+    }
+
+    ctx_->InvalidateCurrentPass();
+    ctx_->EmitOP([src = std::move(src), dst = std::move(dst), src_format, dst_format, src_level, src_slice, dst_level, dst_slice,
+                  src_ms = Src.Texture2DDesc.SampleDesc.Count > 1, dst_x = (uint32_t)dr.left,
+                  dst_y = (uint32_t)dr.top, dst_width = (uint32_t)(dr.right - dr.left),
+                  dst_height = (uint32_t)(dr.bottom - dr.top), uv_matrix, uv_offset, uv_clamp,
+                  linear = Filter == MTL_BLT_FILTER_LINEAR](ArgumentEncodingContext &enc) mutable {
+      TextureViewDescriptor src_desc;
+      src_desc.format = src_format;
+      /* One slice of the source, whatever its array size: the shader
+       * takes a texture2d_ms, which only a 2DMultisample view binds. */
+      src_desc.type = src_ms ? WMTTextureType2DMultisample : WMTTextureType2D;
+      src_desc.arraySize = 1;
+      src_desc.firstArraySlice = src_slice;
+      src_desc.miplevelCount = 1;
+      src_desc.firstMiplevel = src_level;
+
+      TextureViewDescriptor dst_desc;
+      dst_desc.format = dst_format;
+      dst_desc.type = WMTTextureType2D;
+      dst_desc.arraySize = 1;
+      dst_desc.firstArraySlice = dst_slice;
+      dst_desc.miplevelCount = 1;
+      dst_desc.firstMiplevel = dst_level;
+
+      auto src_view = src->createView(src_desc);
+      auto dst_view = dst->createView(dst_desc);
+      enc.stretch_blit_cmd.blit(
+          src, src_view, dst, dst_view, dst_x, dst_y, dst_width, dst_height, uv_matrix, uv_offset, uv_clamp, linear
+      );
+    });
+    return S_OK;
   }
 
   void STDMETHODCALLTYPE TemporalUpscale(const MTL_TEMPORAL_UPSCALE_D3D11_DESC *pDesc) final {

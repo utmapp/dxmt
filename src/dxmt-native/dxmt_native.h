@@ -57,6 +57,14 @@ int32_t dxmt_d3d11_buffer_bind_external_fd(void *d3d11_buffer, int fd, uint64_t 
  * allocation of that buffer, -1 if it is ordinary device memory. */
 int dxmt_d3d11_buffer_external_cookie(void *d3d11_buffer, const void *mapped_ptr, uint32_t *out_cookie);
 
+/* DXN_SYM_D3D11_CONTEXT_BLT (directx-native/dxn_embedder.h): one subresource
+ * rectangle of a 2D colour texture onto another, scaled, converted and
+ * turned, on the device's immediate context and with none of its D3D11
+ * state touched.  Returns an HRESULT. */
+int32_t dxmt_d3d11_context_blt(void *d3d11_context, void *dst_resource, uint32_t dst_subresource,
+                               const dxn_rect *dst_rect, void *src_resource, uint32_t src_subresource,
+                               const dxn_rect *src_rect, uint32_t filter, uint32_t rotation);
+
 #ifdef __cplusplus
 }
 #endif
