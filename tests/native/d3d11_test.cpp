@@ -276,6 +276,44 @@ test_format_support(Ctx &c) {
   }
 }
 
+/* A typed UAV of B8G8R8A8_UNORM is written as a texture, so the format
+ * has UAV_TYPED_STORE (one bit for textures and buffers alike); its X8
+ * and sRGB variants allow none.  Metal's texture buffers only read BGRA8,
+ * so a typed buffer UAV of it is refused, where one of R8G8B8A8_UNORM is
+ * made. */
+static void
+test_format_support2(Ctx &c) {
+  const char *T = "format_support2";
+  D3D11_FEATURE_DATA_FORMAT_SUPPORT2 a = {DXGI_FORMAT_B8G8R8A8_UNORM, 0};
+  D3D11_FEATURE_DATA_FORMAT_SUPPORT2 x = {DXGI_FORMAT_B8G8R8X8_UNORM, 0};
+  D3D11_FEATURE_DATA_FORMAT_SUPPORT2 s = {DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, 0};
+  CHECK_HR(T, c.device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &a, sizeof(a)));
+  CHECK_HR(T, c.device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &x, sizeof(x)));
+  CHECK_HR(T, c.device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &s, sizeof(s)));
+  emit("[INFO] format_support2 bgra8=0x%08x bgrx8=0x%08x bgra8_srgb=0x%08x", a.OutFormatSupport2,
+       x.OutFormatSupport2, s.OutFormatSupport2);
+  CHECK(T, (a.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0);
+  CHECK(T, (x.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) == 0);
+  CHECK(T, (s.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) == 0);
+
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = 256;
+  bd.Usage = D3D11_USAGE_DEFAULT;
+  bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
+  Com<ID3D11Buffer> buf;
+  CHECK_HR(T, c.device->CreateBuffer(&bd, nullptr, &buf));
+  D3D11_UNORDERED_ACCESS_VIEW_DESC ud = {};
+  ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+  ud.Buffer.NumElements = 64;
+  ud.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  Com<ID3D11UnorderedAccessView> rgba;
+  CHECK_HR(T, c.device->CreateUnorderedAccessView(buf, &ud, &rgba));
+  ud.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  Com<ID3D11UnorderedAccessView> bgra;
+  HRESULT hr = c.device->CreateUnorderedAccessView(buf, &ud, &bgra);
+  CHECK(T, hr == E_INVALIDARG && !bgra.p, emit("[INFO] bgra8 buffer uav: hr=0x%08x", (unsigned)hr));
+}
+
 static void
 test_buffer_roundtrip(Ctx &c) {
   const char *T = "buffer_roundtrip";
@@ -1990,6 +2028,7 @@ main(int argc, char **argv) {
 
   test_device_info(c);
   test_format_support(c);
+  test_format_support2(c);
   test_buffer_roundtrip(c);
   test_dynamic_external(c);
   test_texture_roundtrip(c);

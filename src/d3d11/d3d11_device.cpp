@@ -650,6 +650,16 @@ public:
         info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE;
       }
 
+      /* One bit for textures and buffers alike.  BGRA8Unorm is writable as
+       * a texture but only readable as a texture buffer, and D3D11 allows a
+       * typed UAV of B8G8R8A8_UNORM (not of its X8 or sRGB variants, which
+       * share the pixel format): without the bit the runtime refuses an
+       * SRV|RTV|UAV texture of it, a common one. */
+      if (info->InFormat == DXGI_FORMAT_B8G8R8A8_UNORM &&
+          any_bit_set(Capability & FormatCapability::Write)) {
+        info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+      }
+
       if (any_bit_set(Capability & FormatCapability::TextureBufferReadWrite)) {
         info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD |
                                    D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE;
