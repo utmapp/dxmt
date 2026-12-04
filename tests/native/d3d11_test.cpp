@@ -280,7 +280,8 @@ test_format_support(Ctx &c) {
  * has UAV_TYPED_STORE (one bit for textures and buffers alike); its X8
  * and sRGB variants allow none.  Metal's texture buffers only read BGRA8,
  * so a typed buffer UAV of it is refused, where one of R8G8B8A8_UNORM is
- * made. */
+ * made.  No typed UAV load of BGRA8 either: Metal documents no read_write
+ * BGRA8Unorm texture. */
 static void
 test_format_support2(Ctx &c) {
   const char *T = "format_support2";
@@ -295,6 +296,11 @@ test_format_support2(Ctx &c) {
   CHECK(T, (a.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) != 0);
   CHECK(T, (x.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) == 0);
   CHECK(T, (s.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE) == 0);
+  CHECK(T, ((a.OutFormatSupport2 | x.OutFormatSupport2 | s.OutFormatSupport2) &
+            D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) == 0);
+  D3D11_FEATURE_DATA_FORMAT_SUPPORT2 r = {DXGI_FORMAT_R8G8B8A8_UNORM, 0};
+  CHECK_HR(T, c.device->CheckFeatureSupport(D3D11_FEATURE_FORMAT_SUPPORT2, &r, sizeof(r)));
+  CHECK(T, (r.OutFormatSupport2 & D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0);
 
   D3D11_BUFFER_DESC bd = {};
   bd.ByteWidth = 256;
