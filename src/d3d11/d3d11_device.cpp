@@ -642,7 +642,12 @@ public:
 
       auto Capability = GetMTLPixelFormatCapability(metal_format.PixelFormat);
 
-      if (any_bit_set(Capability & FormatCapability::TextureBufferRead)) {
+      /* A typed UAV load reads a UAV the shader may also write: a format
+       * Metal only reads as a texture buffer (BGRA8Unorm) has none.  Metal
+       * documents no read_write access to BGRA8Unorm textures either, and
+       * D3D lists no typed UAV load of B8G8R8A8_UNORM. */
+      if (any_bit_set(Capability & FormatCapability::TextureBufferRead) &&
+          any_bit_set(Capability & FormatCapability::TextureBufferWrite)) {
         info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
       }
 
