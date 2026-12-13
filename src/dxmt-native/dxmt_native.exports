@@ -31,3 +31,4 @@ _dxmt_native_abi_version
 _dxmt_d3d11_buffer_bind_external_fd
 _dxmt_d3d11_buffer_external_cookie
 _dxmt_d3d11_context_blt
+_dxmt_d3d11_fence_signal

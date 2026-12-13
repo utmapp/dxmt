@@ -65,6 +65,12 @@ int32_t dxmt_d3d11_context_blt(void *d3d11_context, void *dst_resource, uint32_t
                                const dxn_rect *dst_rect, void *src_resource, uint32_t src_subresource,
                                const dxn_rect *src_rect, uint32_t filter, uint32_t rotation);
 
+/* DXN_SYM_D3D11_FENCE_SIGNAL (directx-native/dxn_embedder.h): raise a D3D11
+ * fence to `value` from the CPU, never lowering it, so that GPU work an
+ * ID3D11DeviceContext4::Wait holds for the value goes on.  Returns an
+ * HRESULT. */
+int32_t dxmt_d3d11_fence_signal(void *d3d11_fence, uint64_t value);
+
 #ifdef __cplusplus
 }
 #endif

@@ -14,6 +14,7 @@
 #include "dxmt_native.h"
 #include "../d3d11/d3d11_resource.hpp"
 #include "../d3d11/d3d11_interfaces.hpp"
+#include "../d3d11/d3d11_fence.hpp"
 
 #include <directx-native/dxn_log.h>
 
@@ -110,4 +111,20 @@ dxmt_d3d11_context_blt(
   );
   ext->Release();
   return (int32_t)hr;
+}
+
+extern "C" int32_t
+dxmt_d3d11_fence_signal(void *d3d11_fence, uint64_t value) {
+  if (!d3d11_fence)
+    return (int32_t)E_INVALIDARG;
+  /* Every ID3D11Fence of this library is an MTLD3D11Fence over the
+   * MTLSharedEvent which its Wait and Signal encode; the embedder passes
+   * only fences of this library.  The read and the set are one step for
+   * every other raise of the fence; the event itself (newSharedEvent) never
+   * goes down, so a GPU Signal landing between them is kept. */
+  auto fence = static_cast<dxmt::MTLD3D11Fence *>(static_cast<ID3D11Fence *>(d3d11_fence));
+  std::lock_guard<dxmt::mutex> lock(fence->signal_mutex);
+  if (value > fence->event.signaledValue())
+    fence->event.signalValue(value);
+  return (int32_t)S_OK;
 }

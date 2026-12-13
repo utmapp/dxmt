@@ -13,6 +13,8 @@ struct MTLD3D11Fence : public ID3D11Fence {
    * `event` is queued past it. */
   WMT::Reference<WMT::SharedEvent> queue_event;
   std::atomic<uint64_t> queue_value_after_signals = 0;
+  /* Serializes the CPU raises of the event (dxmt_d3d11_fence_signal). */
+  dxmt::mutex signal_mutex;
 };
 
 HRESULT
