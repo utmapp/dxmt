@@ -16,6 +16,7 @@
 #include <windows.h>
 #include <d3d11_4.h>
 
+#include <atomic>
 #include <cinttypes>
 #include <cmath>
 #include <cstdarg>
@@ -25,6 +26,7 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <string>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -44,6 +46,7 @@ int dxmt_event_wait(void *, uint64_t timeout_ns);
 int dxmt_event_dup_fd(void *);
 int32_t dxmt_d3d11_buffer_bind_external_fd(void *, int fd, uint64_t backing_length, uint32_t cookie);
 int dxmt_d3d11_buffer_external_cookie(void *, void *mapped_ptr, uint32_t *out_cookie);
+int32_t dxmt_d3d11_fence_signal(void *d3d11_fence, uint64_t value);
 }
 #include <sys/mman.h>
 
@@ -1254,6 +1257,112 @@ test_fence_event_release(Ctx &c) {
   CHECK(T, after <= before);
 }
 
+/* A context Wait on a fence nothing on the GPU signals holds the work behind
+ * it; dxmt_d3d11_fence_signal raises the fence from the CPU and lets it go,
+ * and never lowers it. */
+static uint32_t
+fence_hold_pixel(Ctx &c, ID3D11Texture2D *staging) {
+  D3D11_MAPPED_SUBRESOURCE m;
+  if (FAILED(c.ctx->Map(staging, 0, D3D11_MAP_READ, 0, &m)))
+    return 0xdeadbeef;
+  const uint32_t px = ((const uint32_t *)m.pData)[0];
+  c.ctx->Unmap(staging, 0);
+  return px;
+}
+
+static bool
+fence_reached(ID3D11Fence *f, uint64_t v, unsigned ms) {
+  for (unsigned i = 0; i < ms; i++) {
+    if (f->GetCompletedValue() >= v)
+      return true;
+    usleep(1000);
+  }
+  return f->GetCompletedValue() >= v;
+}
+
+static void
+test_fence_cpu_signal(Ctx &c) {
+  const char *T = "fence_cpu_signal";
+  Com<ID3D11Device5> dev5;
+  if (FAILED(c.device->QueryInterface(__uuidof(ID3D11Device5), (void **)&dev5))) {
+    emit("[INFO] %s: ID3D11Device5 unsupported, skipping", T);
+    return;
+  }
+  Com<ID3D11DeviceContext4> ctx4;
+  CHECK_HR(T, c.ctx->QueryInterface(__uuidof(ID3D11DeviceContext4), (void **)&ctx4));
+  Com<ID3D11Fence> order, done;
+  CHECK_HR(T, dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void **)&order));
+  CHECK_HR(T, dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void **)&done));
+
+  D3D11_TEXTURE2D_DESC td = {};
+  td.Width = td.Height = 4;
+  td.MipLevels = td.ArraySize = 1;
+  td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DEFAULT;
+  td.BindFlags = D3D11_BIND_RENDER_TARGET;
+  Com<ID3D11Texture2D> rt, staging;
+  CHECK_HR(T, c.device->CreateTexture2D(&td, nullptr, &rt));
+  td.Usage = D3D11_USAGE_STAGING;
+  td.BindFlags = 0;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+  CHECK_HR(T, c.device->CreateTexture2D(&td, nullptr, &staging));
+  Com<ID3D11RenderTargetView> rtv;
+  CHECK_HR(T, c.device->CreateRenderTargetView(rt.p, nullptr, &rtv));
+
+  const float red[4] = {1, 0, 0, 1}, green[4] = {0, 1, 0, 1};
+  c.ctx->ClearRenderTargetView(rtv.p, red);
+  c.ctx->CopyResource(staging.p, rt.p);
+  CHECK(T, fence_hold_pixel(c, staging.p) == 0xff0000ffu);
+
+  /* Held: nothing raises the fence for 300 ms. */
+  CHECK_HR(T, ctx4->Wait(order.p, 1));
+  c.ctx->ClearRenderTargetView(rtv.p, green);
+  c.ctx->CopyResource(staging.p, rt.p);
+  CHECK_HR(T, ctx4->Signal(done.p, 1));
+  c.ctx->Flush();
+  CHECK(T, !fence_reached(done.p, 1, 300));
+  CHECK(T, order->GetCompletedValue() == 0);
+
+  /* Released by the CPU raise, in order. */
+  CHECK(T, dxmt_d3d11_fence_signal(order.p, 1) == S_OK);
+  CHECK(T, fence_reached(done.p, 1, 5000));
+  CHECK(T, order->GetCompletedValue() == 1);
+  CHECK(T, fence_hold_pixel(c, staging.p) == 0xff00ff00u);
+
+  /* Never lowered; a value already reached changes nothing. */
+  CHECK(T, dxmt_d3d11_fence_signal(order.p, 5) == S_OK);
+  CHECK(T, dxmt_d3d11_fence_signal(order.p, 3) == S_OK);
+  CHECK(T, order->GetCompletedValue() == 5);
+
+  /* A raise ahead of the Wait lets it through at once. */
+  CHECK_HR(T, ctx4->Wait(order.p, 5));
+  CHECK_HR(T, ctx4->Signal(done.p, 2));
+  c.ctx->Flush();
+  CHECK(T, fence_reached(done.p, 2, 5000));
+
+  CHECK(T, dxmt_d3d11_fence_signal(nullptr, 1) == E_INVALIDARG);
+
+  /* Raises from several threads at once leave the fence at the highest,
+   * and none sees it below its own right after. */
+  Com<ID3D11Fence> race;
+  CHECK_HR(T, dev5->CreateFence(0, D3D11_FENCE_FLAG_NONE, __uuidof(ID3D11Fence), (void **)&race));
+  std::atomic<bool> below{false};
+  std::vector<std::thread> threads;
+  for (unsigned t = 0; t < 4; t++)
+    threads.emplace_back([&, t] {
+      for (uint64_t i = 1; i <= 20000; i++) {
+        const uint64_t v = i * 4 + (3 - t);
+        if (dxmt_d3d11_fence_signal(race.p, v) != S_OK || race->GetCompletedValue() < v)
+          below = true;
+      }
+    });
+  for (auto &th : threads)
+    th.join();
+  CHECK(T, !below);
+  CHECK(T, race->GetCompletedValue() == 20000 * 4 + 3);
+}
+
 static void
 test_srgb(Ctx &c) {
   const char *T = "srgb_write";
@@ -2053,6 +2162,7 @@ main(int argc, char **argv) {
   test_query_event(c);
   test_fence_event(c);
   test_fence_event_release(c);
+  test_fence_cpu_signal(c);
   test_srgb(c);
   test_context_blt(c);
   test_bc1_texture(c);
