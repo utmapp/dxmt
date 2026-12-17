@@ -50,6 +50,18 @@ private:
   std::mutex external_mutex_;
   std::unordered_map<void *, uint32_t> external_cookies_;
 
+  /* The view of `format` this buffer's views share: writable where Metal
+   * writes the format as a texture buffer.  A UAV is refused for any other
+   * format, so a view of one is only ever read. */
+  BufferViewKey
+  CreateView(WMTPixelFormat format) {
+    const bool shader_write = any_bit_set(
+        m_parent->GetMTLPixelFormatCapability(format) &
+        (FormatCapability::TextureBufferWrite | FormatCapability::TextureBufferReadWrite)
+    );
+    return buffer_->createView({.format = format, .shader_write = shader_write});
+  }
+
   using SRVBase = TResourceViewBase<tag_shader_resource_view<D3D11Buffer>>;
 
   class TBufferSRV : public SRVBase {
@@ -238,7 +250,7 @@ public:
       return S_FALSE;
     }
 
-    auto viewId = buffer_->createView({.format = view_format});
+    auto viewId = CreateView(view_format);
 
     auto srv = ref(new TBufferSRV(
         &finalDesc, this, m_parent,
@@ -327,7 +339,7 @@ public:
       return S_FALSE;
     }
 
-    auto viewId = buffer_->createView({.format = view_format});
+    auto viewId = CreateView(view_format);
 
     auto srv = ref(new UAVWithCounter(
         &finalDesc, this, m_parent,

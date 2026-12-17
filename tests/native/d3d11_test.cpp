@@ -1098,6 +1098,65 @@ test_compute(Ctx &c) {
   CHECK(T, sum == N * (N - 1) / 2, emit("[INFO]   counter = %u expected %u", sum, N * (N - 1) / 2));
 }
 
+/* A typed buffer SRV of B8G8R8A8_UNORM on a DEFAULT buffer the GPU may
+ * write, read by a compute shader.  Metal reads BGRA8Unorm as a texture
+ * buffer but cannot write it as one, and refuses a texture buffer of it
+ * made with shader-write usage; the view is made read-only.  The shader
+ * reads each texel's channels in RGBA order. */
+static void
+test_typed_buffer_srv_bgra8(Ctx &c) {
+  const char *T = "typed_buffer_srv_bgra8";
+  const UINT N = 64;
+  std::vector<uint32_t> texels(N);
+  for (UINT i = 0; i < N; i++) /* bytes B, G, R, A */
+    texels[i] = i | ((255u - i) << 8) | (0x80u << 16) | (0xffu << 24);
+
+  D3D11_BUFFER_DESC bd = {};
+  bd.ByteWidth = N * 4;
+  bd.Usage = D3D11_USAGE_DEFAULT;
+  bd.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+  D3D11_SUBRESOURCE_DATA init = {texels.data(), 0, 0};
+  Com<ID3D11Buffer> inbuf;
+  CHECK_HR(T, c.device->CreateBuffer(&bd, &init, &inbuf));
+  D3D11_SHADER_RESOURCE_VIEW_DESC sd = {};
+  sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+  sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+  sd.Buffer.NumElements = N;
+  Com<ID3D11ShaderResourceView> srv;
+  CHECK_HR(T, c.device->CreateShaderResourceView(inbuf, &sd, &srv));
+
+  bd.ByteWidth = N * 16;
+  bd.BindFlags = D3D11_BIND_UNORDERED_ACCESS;
+  bd.MiscFlags = D3D11_RESOURCE_MISC_BUFFER_STRUCTURED;
+  bd.StructureByteStride = 16;
+  Com<ID3D11Buffer> outbuf;
+  CHECK_HR(T, c.device->CreateBuffer(&bd, nullptr, &outbuf));
+  Com<ID3D11UnorderedAccessView> uav;
+  CHECK_HR(T, c.device->CreateUnorderedAccessView(outbuf, nullptr, &uav));
+
+  Com<ID3D11ComputeShader> cs;
+  CHECK_HR(T, c.device->CreateComputeShader(dxbc_cs_typed, sizeof(dxbc_cs_typed), nullptr, &cs));
+  c.ctx->CSSetShader(cs, nullptr, 0);
+  c.ctx->CSSetShaderResources(0, 1, &srv);
+  c.ctx->CSSetUnorderedAccessViews(0, 1, &uav, nullptr);
+  c.ctx->Dispatch(N / 64, 1, 1);
+  c.ctx->ClearState();
+
+  auto rb = readback_buffer(c, outbuf);
+  CHECK(T, rb.size() == N * 16, return);
+  const float *out = (const float *)rb.data();
+  bool ok = true;
+  for (UINT i = 0; i < N && ok; i++) {
+    const float want[4] = {0x80 / 255.0f, (255u - i) / 255.0f, i / 255.0f, 1.0f};
+    for (unsigned k = 0; k < 4; k++)
+      ok = ok && std::fabs(out[i * 4 + k] - want[k]) < 1e-6f;
+    if (!ok)
+      emit("[INFO]   texel %u = (%f, %f, %f, %f)", i, out[i * 4], out[i * 4 + 1], out[i * 4 + 2],
+           out[i * 4 + 3]);
+  }
+  CHECK(T, ok);
+}
+
 static void
 test_query_event(Ctx &c) {
   const char *T = "query_event";
@@ -2159,6 +2218,7 @@ main(int argc, char **argv) {
   test_blend_additive(c);
   test_msaa_resolve(c);
   test_compute(c);
+  test_typed_buffer_srv_bgra8(c);
   test_query_event(c);
   test_fence_event(c);
   test_fence_event_release(c);

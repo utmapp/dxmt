@@ -69,6 +69,10 @@ struct BufferViewKey {
 
 struct BufferViewDescriptor {
   WMTPixelFormat format;
+  /* Whether a shader may write through the view where the buffer is
+   * GPU-writable.  Metal refuses a writable texture buffer of a format it
+   * only reads that way (BGRA8Unorm), so it follows from the format. */
+  bool shader_write = true;
 };
 
 class Buffer;

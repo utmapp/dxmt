@@ -82,3 +82,13 @@ float4 ps_compat(VSOut input) : SV_Target {
   int mx = i1 > i2 ? i1 : i2;                // ternary max -> llvm.smax
   return float4(n + 0.5, (rot & 255u) / 255.0, mx / 255.0, 1.0);
 }
+
+// cs_typed: a typed buffer SRV read in a compute shader, which Metal binds
+// as a texture buffer of the view's format.
+Buffer<float4> cs_typed_in : register(t0);
+RWStructuredBuffer<float4> cs_typed_out : register(u0);
+
+[numthreads(64, 1, 1)]
+void cs_typed(uint3 dtid : SV_DispatchThreadID) {
+  cs_typed_out[dtid.x] = cs_typed_in[dtid.x];
+}
