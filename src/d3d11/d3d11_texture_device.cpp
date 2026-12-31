@@ -573,7 +573,7 @@ ImportSharedTextureInternal(
     return E_FAIL;
   texture->rename(std::move(allocation));
 
-  Com<DeviceTexture<tag>> device_texture = (ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice)));
+  Com<DeviceTexture<tag>> device_texture = new DeviceTexture<tag>(&finalDesc, std::move(texture), pDevice);
   return device_texture->QueryInterface(riid, ppTexture);
 }
 
@@ -633,7 +633,7 @@ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void
   texture->rename(std::move(allocation));
 
   Com<DeviceTexture<tag_texture_2d>> device_texture =
-      ref(new DeviceTexture<tag_texture_2d>(&finalDesc, std::move(texture), own_pod, pDevice));
+      new DeviceTexture<tag_texture_2d>(&finalDesc, std::move(texture), own_pod, pDevice);
   return device_texture->QueryInterface(riid, ppTexture);
 }
 
